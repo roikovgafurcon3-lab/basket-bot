@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-Telegram-бот для отслеживания режима Баскет в Null's Brawl.
-Версия с подписчиками и настройками уведомлений.
+Telegram bot for tracking the Basketball mode in Null's Brawl.
+Version with subscribers, notification settings and English/Russian UI.
 
-Точка отсчёта — 20:00 Europe/Moscow (Пожиратели душ).
-Цикл 270 мин (9 режимов по 30 мин). Баскет смещён на 240 мин:
-00:00, 04:30, 09:00, 13:30, 18:00, 22:30 и далее по кругу.
+Anchor point — 20:00 Europe/Moscow (Soul Eaters).
+Cycle: 270 min (9 modes x 30 min). Basketball is shifted by 240 min:
+00:00, 04:30, 09:00, 13:30, 18:00, 22:30 and so on.
 
-Напоминания теперь идут ВСЕМ подписчикам, а не одному CHAT_ID.
-Каждый пользователь включает/выключает их сам: /settings или кнопка.
+Reminders are sent to ALL subscribers, not to a single CHAT_ID.
+Each user can turn them on/off via /settings or the button.
+The first time a user enters, the bot asks to choose English or Russian.
 """
 
 import base64
@@ -24,45 +25,287 @@ import schedule
 import telebot
 from telebot import types
 
-# ======================= НАСТРОЙКИ =======================
+# ======================= SETTINGS =======================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 CHAT_ID = int(os.getenv("CHAT_ID", "0") or 0)
 PORT = int(os.getenv("PORT", "8080"))
 
-# Для сохранения подписчиков в репозиторий (чтобы не терялись при перезапуске воркера)
+# Persist subscribers in the repository so they survive worker restarts.
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "") or os.getenv("GH_TOKEN", "")
 GH_REPO = os.getenv("GH_REPO", "") or os.getenv("GITHUB_REPOSITORY", "")
 
 SUBSCRIBERS_FILE = "subscribers.json"
-
-# Текст, который забаненный видит сразу при бане и при любой попытке написать боту.
-# Менять только здесь.
-BAN_MESSAGE = (
-    "пошел нахуй ты не достоин баскета Абриган ебаный ты заблокирован на всегда!"
-)
 
 MOSCOW = pytz.timezone("Europe/Moscow")
 ANCHOR_HOUR = 20
 SLOT_MIN = 30
 BASKET_INDEX = 8
 
-MODES = [
-    "Пожиратели душ",
-    "Зачистка",
-    "Кради подарок",
-    "Пейнтбол",
-    "Аэрбой",
-    "Хоккей",
-    "Вышибала",
-    "Волейбол",
-    "Баскет",
-]
+DEFAULT_LANG = "en"
+LANGS = ("en", "ru")
 
-CYCLE_SEC = SLOT_MIN * 60 * len(MODES)
-BASKET_OFFSET_SEC = BASKET_INDEX * SLOT_MIN * 60
+MODE_NAMES = {
+    "en": [
+        "Soul Eaters",
+        "Wipeout",
+        "Present Plunder",
+        "Paintball",
+        "Aeroball",
+        "Hockey",
+        "Bouncer",
+        "Volleyball",
+        "Basketball",
+    ],
+    "ru": [
+        "Пожиратели душ",
+        "Зачистка",
+        "Кради подарок",
+        "Пейнтбол",
+        "Аэрбой",
+        "Хоккей",
+        "Вышибала",
+        "Волейбол",
+        "Баскет",
+    ],
+}
 
-# ======================= ПОДПИСЧИКИ =======================
+LANGUAGE_NAMES = {
+    "en": "English",
+    "ru": "Русский",
+}
+
+STRING_TABLE = {
+    "en": {
+        "language_picker": "🌐 Choose your language:",
+        "choose_language": "🌐 Language\n\nChoose your language:",
+        "language_changed": "✅ Language set to English.",
+        "btn_lang_en": "🇬🇧 English",
+        "btn_lang_ru": "🇷🇺 Русский",
+        "btn_current_mode": "🏀 What mode is on now?",
+        "btn_settings": "⚙️ Settings",
+        "btn_back": "⬅️ Back",
+        "btn_basket_on": "🏀 Basketball: ON ✅",
+        "btn_basket_off": "🏀 Basketball: OFF 🔕",
+        "btn_language": "🌐 Language: {language}",
+        "settings_text": "⚙️ Settings\n\n🏀 Basketball: {status}\n🌐 Language: {language}\n\nTap a button to turn notifications on/off or change the language.",
+        "status_on": "ON ✅",
+        "status_off": "OFF 🔕",
+        "status_word_on": "on",
+        "status_word_off": "off",
+        "status_short_on": "ON",
+        "status_short_off": "OFF",
+        "in_basket": "Basketball is live now! Time left: {minutes} min",
+        "to_basket": "Time until Basketball: {minutes} min",
+        "start_welcome": "Hi! I track the «Basketball» mode in Null's Brawl.\n\nNow playing: {mode}. {to_basket}\n\nBasketball notifications for you: {status}.\nUse «Settings» or send /settings to turn them on/off.",
+        "help": "Bot commands:\n/start — enable/refresh subscription and show the current mode\n/settings — notification settings (toggle with a button)\n/enable — enable basketball reminders\n/disable — disable basketball reminders\n/status — current mode and subscription status\n/test — test message to you only\n/help — this menu\n/ban — ban forever (admin only)\n\nBasketball starts every 4.5 hours: 00:00, 04:30, 09:00, 13:30, 18:00, 22:30.",
+        "enabled_ok": "✅ Basketball notifications enabled. I will remind you 5 minutes before and at the start.",
+        "disabled_ok": "🔕 Basketball notifications disabled. Turn them on with /enable or /settings.",
+        "status_text": "Now playing: {mode}. {to_basket}\n\nYour notifications: {status}\nTotal subscribers: {total} (enabled: {enabled})",
+        "test_ok": "✅ Test: the bot can reach you.\nNow: {mode}. {to_basket}",
+        "now_playing": "Now playing: {mode}. {to_basket}",
+        "now_basket": "Now playing: Basketball! You have {minutes} min",
+        "basket_on_alert": "Basketball enabled",
+        "basket_off_alert": "Basketball disabled",
+        "notify_warn_basket": "⏰ Basketball starts in 5 minutes!",
+        "notify_start_basket": "🏀 Basketball has started! You have 30 minutes",
+        "admin_denied": "⛔ Access denied. Owner only.",
+        "admin_denied_short": "⛔ Access denied.",
+        "admin_owner_only": "⛔ Owner only",
+        "admin_no_access": "⛔ No access",
+        "admin_chat_only": "⛔ No access. Admin panel is for the owner only.",
+        "admin_menu": "👑 Admin panel\n\nChoose an action:\n\n🚫 Ban forever: /ban @username or /ban ID\n(the user will see your ban text right away and basketball reminders will stop)",
+        "admin_menu_short": "🛠 Admin panel\n\nChoose an action:\n\n🚫 Ban forever: /ban @username or /ban ID",
+        "btn_broadcast_all": "📢 Broadcast to all",
+        "btn_broadcast": "📢 Broadcast",
+        "btn_send_one": "✉️ Send to one",
+        "btn_multi": "👥 Select multiple",
+        "btn_stats": "📊 Statistics",
+        "btn_subs": "👥 Subscribers",
+        "subs_header": "👥 Subscribers ({count}):",
+        "subs_empty": "no one yet",
+        "no_nickname": "no nickname",
+        "status_ban": "🚫 BAN",
+        "stats_text": "📊 Statistics\n\nNow: {mode}\n{to_basket}\n\nTotal subscribers: {total}\nWith notifications enabled: {enabled}",
+        "broadcast_usage": "📢 Usage: /broadcast <text>\n\nExample: /broadcast Hello everyone!",
+        "broadcast_from_admin": "📢 Broadcast from admin:\n\n",
+        "broadcast_sent": "✅ Broadcast sent: {ok}/{total} (errors: {fail})",
+        "broadcast_help": "📢 Broadcast\n\nSend the command: /broadcast <text>\n\nExample: /broadcast Basketball in 30 minutes!",
+        "broadcast_prompt": "📢 Send the broadcast text in your next message.\nIt will be delivered to all subscribers with notifications enabled. To cancel — /cancel",
+        "broadcast_done": "✅ Broadcast sent.\nSent: {sent}\nFailed: {failed}",
+        "cancel_done": "Cancelled.",
+        "empty_text_cancel": "Empty text, cancelled.",
+        "send_usage": "Format: /send <@username or user_id> <text>\nExample: /send @klesheryy Hi!\nOr tap «Send to one» in /admin",
+        "empty_text": "❌ Empty text.",
+        "user_not_found": "❌ Subscriber not found: {target}",
+        "sent_to_user": "✅ Sent to user {user}",
+        "failed_send_user": "❌ Failed to send (did they block the bot?)",
+        "failed_send_user_id": "❌ Failed to send to user {user}",
+        "ban_usage": "🚫 Usage: /ban @username or /ban ID\nExample: /ban 123456789",
+        "cannot_ban_self": "❌ You can't ban yourself.",
+        "ban_delivered": "✅ Message sent to user.",
+        "ban_not_delivered": "⚠️ Could not send the message (maybe they blocked the bot).",
+        "ban_done": "🚫 Banned forever: {target} ({cid})\nBasketball reminders are disabled.\n{delivery}",
+        "choose_recipient": "👤 Who should receive it? Tap a subscriber:",
+        "send_one_prompt": "✉️ Write the message for user {target} in your next message.\nTo cancel — /cancel",
+        "multi_choose": "👥 Mark the people to include with buttons, then tap «Send to selected»:",
+        "multi_selected": "👥 Selected: {count}. Tap more or send:",
+        "multi_cleared": "👥 Selection cleared:",
+        "nobody_selected": "Nobody selected",
+        "multi_prompt": "✉️ Write the message for {count} selected users in your next message.\nTo cancel — /cancel",
+        "multi_cancelled": "Cancelled: empty text or nobody selected.",
+        "multi_sent": "✅ Sent to selected.\nSent: {sent}\nFailed: {failed}",
+        "btn_send_selected": "▶️ Send to selected",
+        "btn_clear_selection": "❌ Clear selection",
+        "btn_no_subscribers": "No subscribers yet",
+        "ban_message": "Fuck off, you don't deserve basketball! You are banned forever!",
+    },
+    "ru": {
+        "language_picker": "🌐 Выбери язык:",
+        "choose_language": "🌐 Язык\n\nВыбери язык:",
+        "language_changed": "✅ Язык изменён на русский.",
+        "btn_lang_en": "🇬🇧 English",
+        "btn_lang_ru": "🇷🇺 Русский",
+        "btn_current_mode": "🏀 Какой режим сейчас?",
+        "btn_settings": "⚙️ Настройки",
+        "btn_back": "⬅️ Назад",
+        "btn_basket_on": "🏀 Баскет: ВКЛ ✅",
+        "btn_basket_off": "🏀 Баскет: ВЫКЛ 🔕",
+        "btn_language": "🌐 Язык: {language}",
+        "settings_text": "⚙️ Настройки\n\n🏀 Баскет: {status}\n🌐 Язык: {language}\n\nНажми на кнопку, чтобы включить или выключить уведомления или сменить язык.",
+        "status_on": "ВКЛ ✅",
+        "status_off": "ВЫКЛ 🔕",
+        "status_word_on": "включены",
+        "status_word_off": "выключены",
+        "status_short_on": "ВКЛ",
+        "status_short_off": "ВЫКЛ",
+        "in_basket": "Баскет уже идёт! До конца: {minutes} мин",
+        "to_basket": "До баскета: {minutes} мин",
+        "start_welcome": "Привет! Я слежу за режимом «Баскет» в Null's Brawl.\n\nСейчас идёт: {mode}. {to_basket}\n\nУведомления о баскете для тебя: {status}.\nЧтобы включить/выключить — жми «Настройки» или напиши /settings.",
+        "help": "Команды бота:\n/start — включить/обновить подписку и показать режим\n/settings — настройки уведомлений (вкл/выкл кнопкой)\n/enable — включить напоминания о баскете\n/disable — выключить напоминания о баскете\n/status — текущий режим и статус подписки\n/test — тестовое сообщение только тебе\n/help — это меню\n/ban — заблокировать навсегда (только админ)\n\nБаскет начинается каждые 4,5 часа: 00:00, 04:30, 09:00, 13:30, 18:00, 22:30.",
+        "enabled_ok": "✅ Уведомления о баскете включены. Буду напоминать за 5 минут и о старте.",
+        "disabled_ok": "🔕 Уведомления о баскете выключены. Включить — /enable или /settings.",
+        "status_text": "Сейчас идёт: {mode}. {to_basket}\n\nТвои уведомления: {status}\nПодписчиков всего: {total} (с включёнными: {enabled})",
+        "test_ok": "✅ Тест: бот до тебя доходит.\nСейчас: {mode}. {to_basket}",
+        "now_playing": "Сейчас идёт: {mode}. {to_basket}",
+        "now_basket": "Сейчас идёт: Баскет! У тебя {minutes} мин",
+        "basket_on_alert": "Баскет включён",
+        "basket_off_alert": "Баскет выключен",
+        "notify_warn_basket": "⏰ Через 5 минут начнётся баскет!",
+        "notify_start_basket": "🏀 Баскет начался! У тебя 30 минут",
+        "admin_denied": "⛔ Доступ запрещён. Только владелец.",
+        "admin_denied_short": "⛔ Доступ запрещён.",
+        "admin_owner_only": "⛔ Только владелец",
+        "admin_no_access": "⛔ Нет доступа",
+        "admin_chat_only": "⛔ Нет доступа. Админка только для владельца.",
+        "admin_menu": "👑 Админка\n\nВыбери действие:\n\n🚫 Забанить навсегда: /ban @username или /ban ID\n(он сразу увидит твой текст, напоминания о баскете приходить не будут)",
+        "admin_menu_short": "🛠 Админка\n\nВыбери действие:\n\n🚫 Забанить навсегда: /ban @username или /ban ID",
+        "btn_broadcast_all": "📢 Рассылка всем",
+        "btn_broadcast": "📢 Рассылка",
+        "btn_send_one": "✉️ Отправить одному",
+        "btn_multi": "👥 Выбрать нескольких",
+        "btn_stats": "📊 Статистика",
+        "btn_subs": "👥 Подписчики",
+        "subs_header": "👥 Подписчики ({count}):",
+        "subs_empty": "никого нет",
+        "no_nickname": "без ника",
+        "status_ban": "🚫 БАН",
+        "stats_text": "📊 Статистика\n\nСейчас: {mode}\n{to_basket}\n\nПодписчиков всего: {total}\nС включёнными уведомлениями: {enabled}",
+        "broadcast_usage": "📢 Использование: /broadcast <текст>\n\nПример: /broadcast Всем привет!",
+        "broadcast_from_admin": "📢 Рассылка от админа:\n\n",
+        "broadcast_sent": "✅ Рассылка отправлена: {ok}/{total} (ошибок: {fail})",
+        "broadcast_help": "📢 Рассылка\n\nНапиши команду: /broadcast <текст>\n\nПример: /broadcast Баскет через 30 минут!",
+        "broadcast_prompt": "📢 Введи текст рассылки следующим сообщением.\nПридёт всем включённым подписчикам. Для отмены — /cancel",
+        "broadcast_done": "✅ Рассылка отправлена.\nУспешно: {sent}\nНе удалось: {failed}",
+        "cancel_done": "Отменено.",
+        "empty_text_cancel": "Пустой текст, отмена.",
+        "send_usage": "Формат: /send <@username или user_id> <текст>\nПример: /send @klesheryy Привет!\nИли жми «Отправить одному» в /admin",
+        "empty_text": "❌ Пустой текст.",
+        "user_not_found": "❌ Не нашёл подписчика: {target}",
+        "sent_to_user": "✅ Отправлено пользователю {user}",
+        "failed_send_user": "❌ Не удалось отправить (он заблокировал бота?)",
+        "failed_send_user_id": "❌ Не удалось отправить пользователю {user}",
+        "ban_usage": "🚫 Использование: /ban @username или /ban ID\nПример: /ban 123456789",
+        "cannot_ban_self": "❌ Нельзя забанить себя.",
+        "ban_delivered": "✅ Текст ему отправлен.",
+        "ban_not_delivered": "⚠️ Не удалось отправить текст (возможно, он заблокировал бота).",
+        "ban_done": "🚫 Забанен навсегда: {target} ({cid})\nНапоминания о баскете выключены.\n{delivery}",
+        "choose_recipient": "👤 Кому отправить? Нажми на подписчика:",
+        "send_one_prompt": "✉️ Напиши текст для пользователя {target} следующим сообщением.\nДля отмены — /cancel",
+        "multi_choose": "👥 Отмечай кого включить кнопками, потом жми «Отправить выбранным»:",
+        "multi_selected": "👥 Выбрано: {count} чел. Отмечай ещё или жми отправку:",
+        "multi_cleared": "👥 Выбор сброшен:",
+        "nobody_selected": "Никого не выбрано",
+        "multi_prompt": "✉️ Напиши текст для {count} выбранных следующим сообщением.\nДля отмены — /cancel",
+        "multi_cancelled": "Отмена: пустой текст или никто не выбран.",
+        "multi_sent": "✅ Отправлено выбранным.\nУспешно: {sent}\nНе удалось: {failed}",
+        "btn_send_selected": "▶️ Отправить выбранным",
+        "btn_clear_selection": "❌ Сброс выбора",
+        "btn_no_subscribers": "Пока нет подписчиков",
+        "ban_message": "пошел нахуй ты не достоин баскета Абриган ебаный ты заблокирован на всегда!",
+    },
+}
+
+
+# ======================= I18N HELPERS =======================
+
+
+def normalize_lang(lang):
+    return lang if lang in LANGS else DEFAULT_LANG
+
+
+def t(lang, key, **kwargs):
+    lang = normalize_lang(lang)
+    text = STRING_TABLE[lang].get(key)
+    if text is None:
+        text = STRING_TABLE[DEFAULT_LANG].get(key, key)
+    if kwargs:
+        return text.format(**kwargs)
+    return text
+
+
+def get_lang(chat_id):
+    info = subscribers.get(str(chat_id))
+    if isinstance(info, dict) and info.get("lang") in LANGS:
+        return info["lang"]
+    return DEFAULT_LANG
+
+
+def has_lang(chat_id):
+    info = subscribers.get(str(chat_id))
+    return bool(isinstance(info, dict) and info.get("lang") in LANGS)
+
+
+def set_lang(chat_id, lang):
+    info = subscribers.get(str(chat_id))
+    if info is None:
+        return
+    info["lang"] = normalize_lang(lang)
+    save_subscribers()
+
+
+def mode_name(state, lang):
+    names = MODE_NAMES.get(normalize_lang(lang), MODE_NAMES[DEFAULT_LANG])
+    return names[state["slot"]]
+
+
+def minutes_to_basket_text(state, lang=DEFAULT_LANG):
+    if state["in_basket"]:
+        return t(lang, "in_basket", minutes=state["minutes_left"])
+    return t(lang, "to_basket", minutes=state["to_basket_sec"] // 60)
+
+
+def status_label(lang, enabled, short=False):
+    if short:
+        return t(lang, "status_short_on" if enabled else "status_short_off")
+    return t(lang, "status_on" if enabled else "status_off")
+
+
+def ban_message_for(chat_id):
+    return t(get_lang(chat_id), "ban_message")
+
+
+# ======================= SUBSCRIBERS =======================
 
 subscribers = {}
 
@@ -70,7 +313,7 @@ subscribers = {}
 def load_subscribers():
     global subscribers
     subscribers = {}
-    # 1) Пробуем прочитать из файла в репозитории
+    # 1) Try to load from the repository file.
     try:
         with open(SUBSCRIBERS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -78,7 +321,7 @@ def load_subscribers():
                 subscribers = data
     except Exception:
         subscribers = {}
-    # 2) Если файла нет или пуст — стартовый подписчик = владелец
+    # 2) If the file is missing/empty — the starting subscriber is the owner.
     if CHAT_ID and str(CHAT_ID) not in subscribers:
         subscribers[str(CHAT_ID)] = {
             "enabled": True,
@@ -86,7 +329,8 @@ def load_subscribers():
             "username": "",
             "first_name": "",
         }
-    # миграция старых записей: у владельца Вышибала включён, у остальных выключен
+    # Migrate old records. "lang" is intentionally left unset:
+    # the user will be asked to choose English or Russian on next entry.
     for cid, info in subscribers.items():
         if not isinstance(info, dict):
             continue
@@ -103,7 +347,7 @@ def save_subscribers_local():
         with open(SUBSCRIBERS_FILE, "w", encoding="utf-8") as f:
             json.dump(subscribers, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print("Не удалось сохранить подписчиков локально: %s" % e)
+        print("Could not save subscribers locally: %s" % e)
 
 
 def push_subscribers_to_github():
@@ -114,7 +358,7 @@ def push_subscribers_to_github():
         b64 = base64.b64encode(content).decode("ascii")
         url = "https://api.github.com/repos/%s/contents/%s" % (GH_REPO, SUBSCRIBERS_FILE)
 
-        # Узнаём текущий sha, если файл уже есть (иначе 404 — создаём без sha)
+        # Find the current sha if the file already exists (otherwise 404 — create without sha).
         sha = None
         try:
             req = urllib.request.Request(url, headers={
@@ -147,9 +391,9 @@ def push_subscribers_to_github():
             method="PUT",
         )
         with urllib.request.urlopen(req2, timeout=15) as resp:
-            print("Подписчики сохранены в GitHub: %s" % resp.status)
+            print("Subscribers saved to GitHub: %s" % resp.status)
     except Exception as e:
-        print("Не удалось сохранить подписчиков в GitHub: %s" % e)
+        print("Could not save subscribers to GitHub: %s" % e)
 
 
 def save_subscribers():
@@ -168,7 +412,7 @@ def ensure_subscriber(chat):
         }
         save_subscribers()
     else:
-        # Обновляем ник/имя без изменения enabled
+        # Update username/name without changing enabled.
         try:
             if chat.username:
                 subscribers[cid]["username"] = chat.username
@@ -228,7 +472,10 @@ def is_admin(chat_id):
     return str(chat_id) == str(ADMIN_ID)
 
 
-# ======================= РАСЧЁТ РЕЖИМА =======================
+# ======================= MODE CALCULATION =======================
+
+CYCLE_SEC = SLOT_MIN * 60 * len(MODE_NAMES[DEFAULT_LANG])
+BASKET_OFFSET_SEC = BASKET_INDEX * SLOT_MIN * 60
 
 EPOCH = MOSCOW.localize(datetime(2026, 11, 5, ANCHOR_HOUR, 0, 0))
 
@@ -250,7 +497,6 @@ def get_state(now=None):
         to_basket_sec = (BASKET_OFFSET_SEC - pos_sec) % CYCLE_SEC
     slot_left_sec = SLOT_MIN * 60 - (pos_sec % (SLOT_MIN * 60))
     return {
-        "mode": MODES[slot],
         "slot": slot,
         "pos_sec": pos_sec,
         "in_basket": in_basket,
@@ -260,23 +506,52 @@ def get_state(now=None):
     }
 
 
-def minutes_to_basket_text(state):
-    if state["in_basket"]:
-        return "Баскет уже идёт! До конца: {} мин".format(state["minutes_left"])
-    return "До баскета: {} мин".format(state["to_basket_sec"] // 60)
-
-
-# ======================= ТЕЛЕГРАМ-БОТ =======================
+# ======================= TELEGRAM BOT =======================
 
 bot = telebot.TeleBot(BOT_TOKEN)
 
 
-# Забаненные перехватываются самыми первыми хендлерами:
-# на любое сообщение или нажатие кнопки они получают только BAN_MESSAGE.
+def send_language_picker(chat_id, with_back=False):
+    if has_lang(chat_id):
+        lang = get_lang(chat_id)
+        text = t(lang, "choose_language")
+    else:
+        text = "🌐 Choose your language / Выбери язык:"
+        lang = DEFAULT_LANG
+    kb = types.InlineKeyboardMarkup()
+    mark_en = "✅ " if has_lang(chat_id) and lang == "en" else ""
+    mark_ru = "✅ " if has_lang(chat_id) and lang == "ru" else ""
+    kb.add(types.InlineKeyboardButton(mark_en + t(lang, "btn_lang_en"), callback_data="set_lang:en"))
+    kb.add(types.InlineKeyboardButton(mark_ru + t(lang, "btn_lang_ru"), callback_data="set_lang:ru"))
+    if with_back:
+        kb.add(types.InlineKeyboardButton(t(lang, "btn_back"), callback_data="settings"))
+    bot.send_message(chat_id, text, reply_markup=kb)
+
+
+def require_lang_message(message):
+    ensure_subscriber(message.chat)
+    if has_lang(message.chat.id):
+        return True
+    send_language_picker(message.chat.id)
+    return False
+
+
+def require_lang_call(call):
+    chat_id = call.message.chat.id
+    ensure_subscriber(call.message.chat)
+    if has_lang(chat_id):
+        return True
+    bot.answer_callback_query(call.id)
+    send_language_picker(chat_id)
+    return False
+
+
+# Banned users are intercepted by the very first handlers:
+# any message or button press gets only the ban message.
 @bot.message_handler(func=lambda m: is_banned(m.chat.id))
 def banned_user_message(message):
     try:
-        bot.send_message(message.chat.id, BAN_MESSAGE)
+        bot.send_message(message.chat.id, ban_message_for(message.chat.id))
     except Exception:
         pass
 
@@ -288,68 +563,65 @@ def banned_user_callback(call):
     except Exception:
         pass
     try:
-        bot.send_message(call.message.chat.id, BAN_MESSAGE)
+        bot.send_message(call.message.chat.id, ban_message_for(call.message.chat.id))
     except Exception:
         pass
 
 
-def main_keyboard():
+def main_keyboard(chat_id):
+    lang = get_lang(chat_id)
     kb = types.InlineKeyboardMarkup()
     kb.add(types.InlineKeyboardButton(
-        "🏀 Какой режим сейчас?", callback_data="current_mode"
+        t(lang, "btn_current_mode"), callback_data="current_mode"
     ))
     kb.add(types.InlineKeyboardButton(
-        "⚙️ Настройки", callback_data="settings"
+        t(lang, "btn_settings"), callback_data="settings"
     ))
     return kb
 
 
 def settings_text(chat_id):
-    basket_on = is_enabled(chat_id)
-    return (
-        "⚙️ Настройки\n\n"
-        "🏀 Баскет: {}\n\n"
-        "Нажми на кнопку, чтобы включить или выключить уведомления."
-    ).format(
-        "ВКЛ ✅" if basket_on else "ВЫКЛ 🔕",
+    lang = get_lang(chat_id)
+    return t(
+        lang,
+        "settings_text",
+        status=status_label(lang, is_enabled(chat_id)),
+        language=LANGUAGE_NAMES[lang],
     )
 
 
 def settings_keyboard(chat_id):
+    lang = get_lang(chat_id)
     kb = types.InlineKeyboardMarkup()
     basket_on = is_enabled(chat_id)
     kb.add(types.InlineKeyboardButton(
-        "🏀 Баскет: ВКЛ ✅" if basket_on else "🏀 Баскет: ВЫКЛ 🔕",
+        t(lang, "btn_basket_on" if basket_on else "btn_basket_off"),
         callback_data="toggle_basket"
     ))
     kb.add(types.InlineKeyboardButton(
-        "🏀 Какой режим сейчас?", callback_data="current_mode"
+        t(lang, "btn_language", language=LANGUAGE_NAMES[lang]),
+        callback_data="lang_menu"
     ))
     kb.add(types.InlineKeyboardButton(
-        "⬅️ Назад", callback_data="back_main"
+        t(lang, "btn_current_mode"), callback_data="current_mode"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        t(lang, "btn_back"), callback_data="back_main"
     ))
     return kb
 
 
-def admin_keyboard():
+def admin_keyboard(chat_id):
+    lang = get_lang(chat_id)
     kb = types.InlineKeyboardMarkup()
     kb.add(types.InlineKeyboardButton(
-        "📢 Рассылка всем", callback_data="admin_broadcast"
+        t(lang, "btn_broadcast"), callback_data="admin_broadcast_help"
     ))
     kb.add(types.InlineKeyboardButton(
-        "✉️ Отправить одному", callback_data="admin_send_one"
+        t(lang, "btn_subs"), callback_data="admin_subs"
     ))
     kb.add(types.InlineKeyboardButton(
-        "👥 Выбрать нескольких", callback_data="admin_multi"
-    ))
-    kb.add(types.InlineKeyboardButton(
-        "📊 Статистика", callback_data="admin_stats"
-    ))
-    kb.add(types.InlineKeyboardButton(
-        "👥 Подписчики", callback_data="admin_subs"
-    ))
-    kb.add(types.InlineKeyboardButton(
-        "⬅️ Назад", callback_data="back_main"
+        t(lang, "btn_stats"), callback_data="admin_stats"
     ))
     return kb
 
@@ -375,29 +647,50 @@ def broadcast_to_all(text):
     return sent, failed
 
 
-def format_stats():
+def format_stats(chat_id):
+    lang = get_lang(chat_id)
     state = get_state()
-    total = len(subscribers)
-    enabled_n = len(get_enabled_ids())
-    lines = [
-        "📊 Статистика",
-        "",
-        "Сейчас идёт: {}. {}".format(state["mode"], minutes_to_basket_text(state)),
-        "Подписчиков всего: {}".format(total),
-        "С включёнными: {}".format(enabled_n),
-    ]
-    return "\n".join(lines)
+    return t(
+        lang,
+        "stats_text",
+        mode=mode_name(state, lang),
+        to_basket=minutes_to_basket_text(state, lang),
+        total=len(subscribers),
+        enabled=len(get_enabled_ids()),
+    )
 
 
-def format_subscribers():
-    lines = ["👥 Подписчики:"]
+def format_subscribers(chat_id):
+    lang = get_lang(chat_id)
+    lines = [t(lang, "subs_header", count=len(subscribers))]
     for cid, info in subscribers.items():
         name = "@" + info.get("username", "") if info.get("username") else info.get("first_name", "")
-        status = "🚫 БАН" if info.get("banned") else ("ВКЛ" if info.get("enabled") else "ВЫКЛ")
-        lines.append("- {} ({}): {}".format(name or "без ника", cid, status))
+        if info.get("banned"):
+            status = t(lang, "status_ban")
+        elif info.get("enabled"):
+            status = t(lang, "status_short_on")
+        else:
+            status = t(lang, "status_short_off")
+        lines.append("- {} ({}): {}".format(name or t(lang, "no_nickname"), cid, status))
     if len(lines) == 1:
-        lines.append("- пока пусто")
+        lines.append("- " + t(lang, "subs_empty"))
     return "\n".join(lines)
+
+
+def format_subs_short(chat_id):
+    lang = get_lang(chat_id)
+    lines = []
+    for cid, info in subscribers.items():
+        uname = "@" + info.get("username", "") if info.get("username") else t(lang, "no_nickname")
+        if info.get("banned"):
+            status = "🚫"
+        elif info.get("enabled"):
+            status = "✅"
+        else:
+            status = "🔕"
+        lines.append(status + " " + str(cid) + " (" + uname + ")")
+    body = "\n".join(lines) if lines else t(lang, "subs_empty")
+    return t(lang, "subs_header", count=len(subscribers)) + "\n" + body
 
 
 def resolve_target(token):
@@ -406,13 +699,13 @@ def resolve_target(token):
         return None
     if token.startswith("@"):
         token = token[1:]
-    # по id
+    # by id
     if token.lstrip("-").isdigit():
         return int(token)
-    # по юзернейму
-    t = token.lower()
+    # by username
+    token_lower = token.lower()
     for cid, info in subscribers.items():
-        if (info.get("username") or "").lower() == t:
+        if (info.get("username") or "").lower() == token_lower:
             return int(cid)
     return None
 
@@ -446,7 +739,8 @@ def broadcast_to_ids(ids, text):
     return sent, failed
 
 
-def subscribers_list_keyboard():
+def subscribers_list_keyboard(chat_id):
+    lang = get_lang(chat_id)
     kb = types.InlineKeyboardMarkup()
     for cid_str, info in list(subscribers.items()):
         if str(cid_str) == str(ADMIN_ID):
@@ -454,12 +748,13 @@ def subscribers_list_keyboard():
         name = ("@" + info.get("username", "")) if info.get("username") else (info.get("first_name", "") or cid_str)
         kb.add(types.InlineKeyboardButton(name, callback_data="send_to:" + str(cid_str)))
     kb.add(types.InlineKeyboardButton(
-        "⬅️ Назад", callback_data="back_main"
+        t(lang, "btn_back"), callback_data="back_main"
     ))
     return kb
 
 
 def multi_keyboard(admin_id):
+    lang = get_lang(admin_id)
     kb = types.InlineKeyboardMarkup()
     selected = multi_selected.get(str(admin_id), set())
     has_any = False
@@ -471,22 +766,16 @@ def multi_keyboard(admin_id):
         mark = "✅ " if cid_str in selected else "⬜ "
         kb.add(types.InlineKeyboardButton(mark + name, callback_data="multi_toggle:" + str(cid_str)))
     if not has_any:
-        kb.add(types.InlineKeyboardButton("Пока нет подписчиков", callback_data="noop"))
-    kb.add(types.InlineKeyboardButton(
-        "▶️ Отправить выбранным", callback_data="multi_send"
-    ))
-    kb.add(types.InlineKeyboardButton(
-        "❌ Сброс выбора", callback_data="multi_clear"
-    ))
-    kb.add(types.InlineKeyboardButton(
-        "⬅️ Назад", callback_data="back_main"
-    ))
+        kb.add(types.InlineKeyboardButton(t(lang, "btn_no_subscribers"), callback_data="noop"))
+    kb.add(types.InlineKeyboardButton(t(lang, "btn_send_selected"), callback_data="multi_send"))
+    kb.add(types.InlineKeyboardButton(t(lang, "btn_clear_selection"), callback_data="multi_clear"))
+    kb.add(types.InlineKeyboardButton(t(lang, "btn_back"), callback_data="back_main"))
     return kb
 
 
 def send_to_ids(ids, text):
     if not ids:
-        print("Нет подписчиков с включёнными уведомлениями")
+        print("No subscribers with notifications enabled")
         return
     for cid in ids:
         if is_banned(cid):
@@ -505,48 +794,73 @@ def send_to_ids(ids, text):
                 pass
 
 
-def send_to_all(text):
-    send_to_ids(get_enabled_ids(), text)
+def send_localized_to_ids(ids, key):
+    if not ids:
+        print("No subscribers with notifications enabled")
+        return
+    for cid in ids:
+        if is_banned(cid):
+            continue
+        try:
+            bot.send_message(cid, t(get_lang(cid), key))
+        except Exception as e:
+            print("send to %s failed: %s" % (cid, e))
+            try:
+                if "blocked" in str(e).lower():
+                    if str(cid) in subscribers:
+                        subscribers[str(cid)]["enabled"] = False
+                        subscribers[str(cid)]["bouncer"] = False
+                        save_subscribers()
+            except Exception:
+                pass
+
+
+# ======================= PUBLIC COMMANDS =======================
+
+
+def send_start_message(chat_id):
+    lang = get_lang(chat_id)
+    state = get_state()
+    info = subscribers.get(str(chat_id), {})
+    status = t(lang, "status_word_on" if info.get("enabled") else "status_word_off")
+    bot.send_message(
+        chat_id,
+        t(
+            lang,
+            "start_welcome",
+            mode=mode_name(state, lang),
+            to_basket=minutes_to_basket_text(state, lang),
+            status=status,
+        ),
+        reply_markup=main_keyboard(chat_id),
+    )
 
 
 @bot.message_handler(commands=["start"])
 def cmd_start(message):
-    info = ensure_subscriber(message.chat)
-    state = get_state()
-    status = "включены" if info.get("enabled") else "выключены"
-    bot.send_message(
-        message.chat.id,
-        "Привет! Я слежу за режимом «Баскет» в Null's Brawl.\n\n"
-        "Сейчас идёт: {}. {}\n\n"
-        "Уведомления о баскете для тебя: {}.\n"
-        "Чтобы включить/выключить — жми «Настройки» или напиши /settings.".format(
-            state["mode"], minutes_to_basket_text(state), status
-        ),
-        reply_markup=main_keyboard(),
-    )
+    ensure_subscriber(message.chat)
+    if not has_lang(message.chat.id):
+        send_language_picker(message.chat.id)
+        return
+    send_start_message(message.chat.id)
 
 
 @bot.message_handler(commands=["help"])
 def cmd_help(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     bot.send_message(
         message.chat.id,
-        "Команды бота:\n"
-        "/start — включить/обновить подписку и показать режим\n"
-        "/settings — настройки уведомлений (вкл/выкл кнопкой)\n"
-        "/enable — включить напоминания о баскете\n"
-        "/disable — выключить напоминания о баскете\n"
-        "/status — текущий режим и статус подписки\n"
-        "/test — тестовое сообщение только тебе\n"
-        "/help — это меню\n"
-        "/ban — заблокировать навсегда (только админ)\n\n"
-        "Баскет начинается каждые 4,5 часа: 00:00, 04:30, 09:00, 13:30, 18:00, 22:30.",
-        reply_markup=main_keyboard(),
+        t(lang, "help"),
+        reply_markup=main_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["settings"])
 def cmd_settings(message):
-    ensure_subscriber(message.chat)
+    if not require_lang_message(message):
+        return
     bot.send_message(
         message.chat.id,
         settings_text(message.chat.id),
@@ -556,135 +870,138 @@ def cmd_settings(message):
 
 @bot.message_handler(commands=["enable"])
 def cmd_enable(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     info = ensure_subscriber(message.chat)
     info["enabled"] = True
     save_subscribers()
     bot.send_message(
         message.chat.id,
-        "✅ Уведомления о баскете включены. Буду напоминать за 5 минут и о старте.",
-        reply_markup=main_keyboard(),
+        t(lang, "enabled_ok"),
+        reply_markup=main_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["disable"])
 def cmd_disable(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     info = ensure_subscriber(message.chat)
     info["enabled"] = False
     save_subscribers()
     bot.send_message(
         message.chat.id,
-        "🔕 Уведомления о баскете выключены. Включить — /enable или /settings.",
-        reply_markup=main_keyboard(),
+        t(lang, "disabled_ok"),
+        reply_markup=main_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["status"])
 def cmd_status(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     info = ensure_subscriber(message.chat)
     state = get_state()
-    total = len(subscribers)
-    enabled_n = len(get_enabled_ids())
     bot.send_message(
         message.chat.id,
-        "Сейчас идёт: {}. {}\n\n"
-        "Твои уведомления: {}\n"
-        "Подписчиков всего: {} (с включёнными: {})".format(
-            state["mode"],
-            minutes_to_basket_text(state),
-            "ВКЛ" if info.get("enabled") else "ВЫКЛ",
-            total,
-            enabled_n,
+        t(
+            lang,
+            "status_text",
+            mode=mode_name(state, lang),
+            to_basket=minutes_to_basket_text(state, lang),
+            status=status_label(lang, info.get("enabled"), short=True),
+            total=len(subscribers),
+            enabled=len(get_enabled_ids()),
         ),
-        reply_markup=main_keyboard(),
+        reply_markup=main_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["test"])
 def cmd_test(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     ensure_subscriber(message.chat)
     state = get_state()
     bot.send_message(
         message.chat.id,
-        "✅ Тест: бот до тебя доходит.\nСейчас: {}. {}".format(
-            state["mode"], minutes_to_basket_text(state)
+        t(
+            lang,
+            "test_ok",
+            mode=mode_name(state, lang),
+            to_basket=minutes_to_basket_text(state, lang),
         ),
-        reply_markup=main_keyboard(),
+        reply_markup=main_keyboard(message.chat.id),
     )
 
 
-# ======================= АДМИНКА (только владелец) =======================
-
-def is_admin(chat_id):
-    return str(chat_id) == str(CHAT_ID)
-
-
-def admin_keyboard():
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("📢 Рассылка", callback_data="admin_broadcast_help"))
-    kb.add(types.InlineKeyboardButton("👥 Подписчики", callback_data="admin_subs"))
-    kb.add(types.InlineKeyboardButton("📊 Статистика", callback_data="admin_stats"))
-    return kb
+# ======================= ADMIN PANEL (OWNER ONLY) =======================
 
 
 @bot.message_handler(commands=["admin"])
 def cmd_admin(message):
-    if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Доступ запрещён. Только владелец.")
+    if not require_lang_message(message):
         return
+    if not is_admin(message.chat.id):
+        lang = get_lang(message.chat.id)
+        bot.send_message(message.chat.id, t(lang, "admin_denied"))
+        return
+    lang = get_lang(message.chat.id)
     bot.send_message(
         message.chat.id,
-        "👑 Админка\n\nВыбери действие:\n\n"
-        "🚫 Забанить навсегда: /ban @username или /ban ID\n"
-        "(он сразу увидит твой текст, напоминания о баскете приходить не будут)",
-        reply_markup=admin_keyboard(),
+        t(lang, "admin_menu"),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["subs"])
 def cmd_subs(message):
-    if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Доступ запрещён.")
+    if not require_lang_message(message):
         return
-    lines = []
-    for cid, info in subscribers.items():
-        uname = "@" + info.get("username", "") if info.get("username") else "без ника"
-        status = "🚫" if info.get("banned") else ("✅" if info.get("enabled") else "🔕")
-        lines.append(status + " " + str(cid) + " (" + uname + ")")
-    text = "👥 Подписчики (" + str(len(subscribers)) + "):\n" + ("\n".join(lines) if lines else "никого нет")
-    bot.send_message(message.chat.id, text, reply_markup=admin_keyboard())
+    lang = get_lang(message.chat.id)
+    if not is_admin(message.chat.id):
+        bot.send_message(message.chat.id, t(lang, "admin_denied_short"))
+        return
+    bot.send_message(
+        message.chat.id,
+        format_subs_short(message.chat.id),
+        reply_markup=admin_keyboard(message.chat.id),
+    )
 
 
 @bot.message_handler(commands=["stats"])
 def cmd_stats(message):
-    if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Доступ запрещён.")
+    if not require_lang_message(message):
         return
-    state = get_state()
+    lang = get_lang(message.chat.id)
+    if not is_admin(message.chat.id):
+        bot.send_message(message.chat.id, t(lang, "admin_denied_short"))
+        return
     bot.send_message(
         message.chat.id,
-        "📊 Статистика\n\n"
-        "Сейчас: {}\n"
-        "{}\n\n"
-        "Подписчиков всего: {}\n"
-        "С включёнными уведомлениями: {}".format(
-            state["mode"], minutes_to_basket_text(state),
-            len(subscribers), len(get_enabled_ids()),
-        ),
-        reply_markup=admin_keyboard(),
+        format_stats(message.chat.id),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(func=lambda m: m.text and m.text.startswith("/broadcast"))
 def cmd_broadcast(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Доступ запрещён.")
+        bot.send_message(message.chat.id, t(lang, "admin_denied_short"))
         return
     text = message.text[len("/broadcast"):].strip()
     if not text:
         bot.send_message(
             message.chat.id,
-            "📢 Использование: /broadcast <текст>\n\nПример: /broadcast Всем привет!",
-            reply_markup=admin_keyboard(),
+            t(lang, "broadcast_usage"),
+            reply_markup=admin_keyboard(message.chat.id),
         )
         return
     ids = get_enabled_ids()
@@ -692,165 +1009,137 @@ def cmd_broadcast(message):
     fail = 0
     for cid in ids:
         try:
-            bot.send_message(cid, "📢 Рассылка от админа:\n\n" + text)
+            bot.send_message(cid, t(get_lang(cid), "broadcast_from_admin") + text)
             ok += 1
         except Exception as e:
             fail += 1
             print("broadcast to %s failed: %s" % (cid, e))
     bot.send_message(
         message.chat.id,
-        "✅ Рассылка отправлена: {}/{} (ошибок: {})".format(ok, len(ids), fail),
-        reply_markup=admin_keyboard(),
-    )
-
-
-@bot.callback_query_handler(func=lambda call: call.data == "admin_broadcast_help")
-def cb_admin_broadcast_help(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Только владелец", show_alert=True)
-        return
-    bot.answer_callback_query(call.id)
-    bot.send_message(
-        call.message.chat.id,
-        "📢 Рассылка\n\nНапиши команду: /broadcast <текст>\n\nПример: /broadcast Баскет через 30 минут!",
-    )
-
-
-@bot.callback_query_handler(func=lambda call: call.data == "admin_subs")
-def cb_admin_subs(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Только владелец", show_alert=True)
-        return
-    bot.answer_callback_query(call.id)
-    lines = []
-    for cid, info in subscribers.items():
-        uname = "@" + info.get("username", "") if info.get("username") else "без ника"
-        status = "🚫" if info.get("banned") else ("✅" if info.get("enabled") else "🔕")
-        lines.append(status + " " + str(cid) + " (" + uname + ")")
-    text = "👥 Подписчики (" + str(len(subscribers)) + "):\n" + ("\n".join(lines) if lines else "никого нет")
-    bot.send_message(call.message.chat.id, text, reply_markup=admin_keyboard())
-
-
-@bot.callback_query_handler(func=lambda call: call.data == "admin_stats")
-def cb_admin_stats(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Только владелец", show_alert=True)
-        return
-    bot.answer_callback_query(call.id)
-    state = get_state()
-    bot.send_message(
-        call.message.chat.id,
-        "📊 Статистика\n\n"
-        "Сейчас: {}\n"
-        "{}\n\n"
-        "Подписчиков всего: {}\n"
-        "С включёнными уведомлениями: {}".format(
-            state["mode"], minutes_to_basket_text(state),
-            len(subscribers), len(get_enabled_ids()),
-        ),
-        reply_markup=admin_keyboard(),
+        t(lang, "broadcast_sent", ok=ok, total=len(ids), fail=fail),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["admin"])
-def cmd_admin(message):
+def cmd_admin_short(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Нет доступа. Админка только для владельца.")
+        bot.send_message(message.chat.id, t(lang, "admin_chat_only"))
         return
     bot.send_message(
         message.chat.id,
-        "🛠 Админка\n\nВыбери действие:\n\n"
-        "🚫 Забанить навсегда: /ban @username или /ban ID",
-        reply_markup=admin_keyboard(),
+        t(lang, "admin_menu_short"),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["broadcast"])
-def cmd_broadcast(message):
+def cmd_broadcast_command(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Нет доступа.")
+        bot.send_message(message.chat.id, t(lang, "admin_no_access"))
         return
     parts = (message.text or "").split(" ", 1)
     if len(parts) < 2 or not parts[1].strip():
         awaiting_broadcast[str(message.chat.id)] = True
         bot.send_message(
             message.chat.id,
-            "📢 Введи текст рассылки следующим сообщением.\n"
-            "Придёт всем включённым подписчикам. Для отмены — /cancel",
+            t(lang, "broadcast_prompt"),
         )
         return
     text = parts[1].strip()
     sent, failed = broadcast_to_all(text)
     bot.send_message(
         message.chat.id,
-        "✅ Рассылка отправлена.\nУспешно: {}\nНе удалось: {}".format(sent, failed),
-        reply_markup=admin_keyboard(),
+        t(lang, "broadcast_done", sent=sent, failed=failed),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["cancel"])
 def cmd_cancel(message):
+    if not require_lang_message(message):
+        return
     awaiting_broadcast.pop(str(message.chat.id), None)
     awaiting_send_one.pop(str(message.chat.id), None)
     awaiting_send_multi.pop(str(message.chat.id), None)
     multi_selected.pop(str(message.chat.id), None)
-    bot.send_message(message.chat.id, "Отменено.", reply_markup=main_keyboard())
+    lang = get_lang(message.chat.id)
+    bot.send_message(
+        message.chat.id,
+        t(lang, "cancel_done"),
+        reply_markup=main_keyboard(message.chat.id),
+    )
 
 
 @bot.message_handler(commands=["subscribers"])
 def cmd_subs_list(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Нет доступа.")
+        bot.send_message(message.chat.id, t(lang, "admin_no_access"))
         return
     bot.send_message(
         message.chat.id,
-        format_subscribers(),
-        reply_markup=admin_keyboard(),
+        format_subscribers(message.chat.id),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["send"])
 def cmd_send(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Нет доступа.")
+        bot.send_message(message.chat.id, t(lang, "admin_no_access"))
         return
     parts = (message.text or "").split(" ", 2)
     if len(parts) < 3:
         bot.send_message(
             message.chat.id,
-            "Формат: /send <@username или user_id> <текст>\n"
-            "Пример: /send @klesheryy Привет!\n"
-            "Или жми «Отправить одному» в /admin",
+            t(lang, "send_usage"),
         )
         return
     target = resolve_target(parts[1])
     text = parts[2].strip()
     if target is None:
-        bot.send_message(message.chat.id, "❌ Не нашёл подписчика: " + parts[1])
+        bot.send_message(
+            message.chat.id,
+            t(lang, "user_not_found", target=parts[1]),
+        )
         return
     if not text:
-        bot.send_message(message.chat.id, "❌ Пустой текст.")
+        bot.send_message(message.chat.id, t(lang, "empty_text"))
         return
     ok = send_to_user(target, text)
     bot.send_message(
         message.chat.id,
-        "✅ Отправлено пользователю {}" if ok else "❌ Не удалось отправить (он заблокировал бота?)",
-        reply_markup=admin_keyboard(),
+        t(lang, "sent_to_user", user=target) if ok else t(lang, "failed_send_user"),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["ban"])
 def cmd_ban(message):
+    if not require_lang_message(message):
+        return
+    lang = get_lang(message.chat.id)
     if not is_admin(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Доступ запрещён. Только владелец.")
+        bot.send_message(message.chat.id, t(lang, "admin_denied"))
         return
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
         bot.send_message(
             message.chat.id,
-            "🚫 Использование: /ban @username или /ban ID\n"
-            "Пример: /ban 123456789",
-            reply_markup=admin_keyboard(),
+            t(lang, "ban_usage"),
+            reply_markup=admin_keyboard(message.chat.id),
         )
         return
     target = parts[1].strip()
@@ -858,12 +1147,16 @@ def cmd_ban(message):
     if cid is None:
         bot.send_message(
             message.chat.id,
-            "❌ Не нашёл подписчика: " + target,
-            reply_markup=admin_keyboard(),
+            t(lang, "user_not_found", target=target),
+            reply_markup=admin_keyboard(message.chat.id),
         )
         return
     if str(cid) == str(ADMIN_ID):
-        bot.send_message(message.chat.id, "❌ Нельзя забанить себя.", reply_markup=admin_keyboard())
+        bot.send_message(
+            message.chat.id,
+            t(lang, "cannot_ban_self"),
+            reply_markup=admin_keyboard(message.chat.id),
+        )
         return
     info = subscribers.get(str(cid))
     if info is None:
@@ -879,23 +1172,24 @@ def cmd_ban(message):
     info["bouncer"] = False
     info["banned_at"] = datetime.now(MOSCOW).isoformat()
     save_subscribers()
-    # В момент бана он получает сразу BAN_MESSAGE, а не обычное уведомление о бане.
+    # At the moment of ban the user gets the ban message right away.
     try:
-        bot.send_message(cid, BAN_MESSAGE)
-        delivery = "✅ Текст ему отправлен."
+        bot.send_message(cid, ban_message_for(cid))
+        delivery = t(lang, "ban_delivered")
     except Exception as e:
         print("ban notice to %s failed: %s" % (cid, e))
-        delivery = "⚠️ Не удалось отправить текст (возможно, он заблокировал бота)."
+        delivery = t(lang, "ban_not_delivered")
     bot.send_message(
         message.chat.id,
-        "🚫 Забанен навсегда: {} ({})\n"
-        "Напоминания о баскете выключены.\n{}".format(target, cid, delivery),
-        reply_markup=admin_keyboard(),
+        t(lang, "ban_done", target=target, cid=cid, delivery=delivery),
+        reply_markup=admin_keyboard(message.chat.id),
     )
 
 
 @bot.message_handler(commands=["basket"])
 def cmd_basket(message):
+    if not require_lang_message(message):
+        return
     info = ensure_subscriber(message.chat)
     info["enabled"] = not info.get("enabled", True)
     save_subscribers()
@@ -906,239 +1200,344 @@ def cmd_basket(message):
     )
 
 
+@bot.callback_query_handler(func=lambda call: call.data.startswith("set_lang:"))
+def cb_set_lang(call):
+    value = call.data.split(":", 1)[1]
+    if value not in LANGS:
+        bot.answer_callback_query(call.id)
+        return
+    chat_id = call.message.chat.id
+    ensure_subscriber(call.message.chat)
+    had_lang = has_lang(chat_id)
+    set_lang(chat_id, value)
+    bot.answer_callback_query(call.id, text=t(value, "language_changed"))
+    if had_lang:
+        bot.send_message(
+            chat_id,
+            settings_text(chat_id),
+            reply_markup=settings_keyboard(chat_id),
+        )
+    else:
+        send_start_message(chat_id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "lang_menu")
+def cb_lang_menu(call):
+    if not require_lang_call(call):
+        return
+    bot.answer_callback_query(call.id)
+    send_language_picker(call.message.chat.id, with_back=True)
+
+
 @bot.message_handler(func=lambda m: True)
 def any_message(message):
-    # Если админ ждёт текст рассылки — следующее сообщение считаем рассылкой
-    if is_admin(message.chat.id) and awaiting_broadcast.get(str(message.chat.id)):
-        awaiting_broadcast.pop(str(message.chat.id), None)
+    chat_id = message.chat.id
+    if str(chat_id) not in subscribers:
+        ensure_subscriber(message.chat)
+    if not has_lang(chat_id):
+        send_language_picker(chat_id)
+        return
+    lang = get_lang(chat_id)
+
+    # If the admin is waiting for broadcast text, treat the next message as a broadcast.
+    if is_admin(chat_id) and awaiting_broadcast.get(str(chat_id)):
+        awaiting_broadcast.pop(str(chat_id), None)
         text = (message.text or "").strip()
         if not text:
-            bot.send_message(message.chat.id, "Пустой текст, отмена.", reply_markup=admin_keyboard())
+            bot.send_message(
+                chat_id,
+                t(lang, "empty_text_cancel"),
+                reply_markup=admin_keyboard(chat_id),
+            )
             return
         sent, failed = broadcast_to_all(text)
         bot.send_message(
-            message.chat.id,
-            "✅ Рассылка отправлена.\nУспешно: {}\nНе удалось: {}".format(sent, failed),
-            reply_markup=admin_keyboard(),
+            chat_id,
+            t(lang, "broadcast_done", sent=sent, failed=failed),
+            reply_markup=admin_keyboard(chat_id),
         )
         return
 
-    # Точечная отправка админом одному
-    if is_admin(message.chat.id) and str(message.chat.id) in awaiting_send_one:
-        target = awaiting_send_one.pop(str(message.chat.id), None)
+    # Direct send from admin to one user.
+    if is_admin(chat_id) and str(chat_id) in awaiting_send_one:
+        target = awaiting_send_one.pop(str(chat_id), None)
         text = (message.text or "").strip()
         if not text:
-            bot.send_message(message.chat.id, "Пустой текст, отмена.", reply_markup=admin_keyboard())
+            bot.send_message(
+                chat_id,
+                t(lang, "empty_text_cancel"),
+                reply_markup=admin_keyboard(chat_id),
+            )
             return
         ok = send_to_user(target, text)
         bot.send_message(
-            message.chat.id,
-            "✅ Отправлено пользователю {}".format(target) if ok else "❌ Не удалось отправить пользователю {}".format(target),
-            reply_markup=admin_keyboard(),
+            chat_id,
+            t(lang, "sent_to_user", user=target) if ok else t(lang, "failed_send_user_id", user=target),
+            reply_markup=admin_keyboard(chat_id),
         )
         return
 
-    # Точечная отправка админом нескольким
-    if is_admin(message.chat.id) and awaiting_send_multi.get(str(message.chat.id)):
-        awaiting_send_multi.pop(str(message.chat.id), None)
-        ids = list(multi_selected.get(str(message.chat.id), set()))
-        multi_selected.pop(str(message.chat.id), None)
+    # Direct send from admin to several users.
+    if is_admin(chat_id) and awaiting_send_multi.get(str(chat_id)):
+        awaiting_send_multi.pop(str(chat_id), None)
+        ids = list(multi_selected.get(str(chat_id), set()))
+        multi_selected.pop(str(chat_id), None)
         text = (message.text or "").strip()
         if not text or not ids:
-            bot.send_message(message.chat.id, "Отмена: пустой текст или никто не выбран.", reply_markup=admin_keyboard())
+            bot.send_message(
+                chat_id,
+                t(lang, "multi_cancelled"),
+                reply_markup=admin_keyboard(chat_id),
+            )
             return
-        sent, failed = broadcast_to_ids([int(i) for i in ids] if False else [int(x) for x in ids], text)
+        sent, failed = broadcast_to_ids([int(x) for x in ids], text)
         bot.send_message(
-            message.chat.id,
-            "✅ Отправлено выбранным.\nУспешно: {}\nНе удалось: {}".format(sent, failed),
-            reply_markup=admin_keyboard(),
+            chat_id,
+            t(lang, "multi_sent", sent=sent, failed=failed),
+            reply_markup=admin_keyboard(chat_id),
         )
         return
 
-    if str(message.chat.id) not in subscribers:
-        info = ensure_subscriber(message.chat)
-        state = get_state()
-        bot.send_message(
-            message.chat.id,
-            "Сейчас идёт: {}. {}\n\n"
-            "Я автоматически включил тебе напоминания о баскете.\n"
-            "Выключить можно в /settings.".format(
-                state["mode"], minutes_to_basket_text(state)
-            ),
-            reply_markup=main_keyboard(),
-        )
-        return
     state = get_state()
     bot.send_message(
-        message.chat.id,
-        "Сейчас идёт: {}. {}".format(
-            state["mode"], minutes_to_basket_text(state)
+        chat_id,
+        t(
+            lang,
+            "now_playing",
+            mode=mode_name(state, lang),
+            to_basket=minutes_to_basket_text(state, lang),
         ),
-        reply_markup=main_keyboard(),
+        reply_markup=main_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "current_mode")
 def cb_current_mode(call):
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
     state = get_state()
     if state["in_basket"]:
-        text = "Сейчас идёт: Баскет! У тебя {} мин".format(state["minutes_left"])
+        text = t(lang, "now_basket", minutes=state["minutes_left"])
     else:
-        text = "Сейчас идёт: {}. {}".format(
-            state["mode"], minutes_to_basket_text(state)
+        text = t(
+            lang,
+            "now_playing",
+            mode=mode_name(state, lang),
+            to_basket=minutes_to_basket_text(state, lang),
         )
     bot.answer_callback_query(call.id)
-    bot.send_message(call.message.chat.id, text, reply_markup=main_keyboard())
+    bot.send_message(chat_id, text, reply_markup=main_keyboard(chat_id))
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "settings")
 def cb_settings(call):
-    ensure_subscriber(call.message.chat)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
     bot.answer_callback_query(call.id)
     bot.send_message(
-        call.message.chat.id,
-        settings_text(call.message.chat.id),
-        reply_markup=settings_keyboard(call.message.chat.id),
+        chat_id,
+        settings_text(chat_id),
+        reply_markup=settings_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data in ("toggle_basket", "toggle_notify"))
 def cb_toggle_basket(call):
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
     info = ensure_subscriber(call.message.chat)
     info["enabled"] = not info.get("enabled", True)
     save_subscribers()
     bot.answer_callback_query(
         call.id,
-        text="Баскет включён" if info["enabled"] else "Баскет выключен",
+        text=t(lang, "basket_on_alert" if info["enabled"] else "basket_off_alert"),
         show_alert=False,
     )
     bot.send_message(
-        call.message.chat.id,
-        settings_text(call.message.chat.id),
-        reply_markup=settings_keyboard(call.message.chat.id),
+        chat_id,
+        settings_text(chat_id),
+        reply_markup=settings_keyboard(chat_id),
     )
 
 
-@bot.callback_query_handler(func=lambda call: call.data == "admin_broadcast")
-def cb_admin_broadcast(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+@bot.callback_query_handler(func=lambda call: call.data == "admin_broadcast_help")
+def cb_admin_broadcast_help(call):
+    if not require_lang_call(call):
         return
-    awaiting_broadcast[str(call.message.chat.id)] = True
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_owner_only"), show_alert=True)
+        return
+    bot.answer_callback_query(call.id)
+    bot.send_message(chat_id, t(lang, "broadcast_help"))
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "admin_subs")
+def cb_admin_subs(call):
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_owner_only"), show_alert=True)
+        return
     bot.answer_callback_query(call.id)
     bot.send_message(
-        call.message.chat.id,
-        "📢 Введи текст рассылки следующим сообщением.\n"
-        "Придёт всем включённым подписчикам. Для отмены — /cancel",
+        chat_id,
+        format_subs_short(chat_id),
+        reply_markup=admin_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "admin_stats")
 def cb_admin_stats(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_owner_only"), show_alert=True)
         return
     bot.answer_callback_query(call.id)
-    bot.send_message(call.message.chat.id, format_stats(), reply_markup=admin_keyboard())
+    bot.send_message(
+        chat_id,
+        format_stats(chat_id),
+        reply_markup=admin_keyboard(chat_id),
+    )
 
 
-@bot.callback_query_handler(func=lambda call: call.data == "admin_subs")
-def cb_admin_subs(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+@bot.callback_query_handler(func=lambda call: call.data == "admin_broadcast")
+def cb_admin_broadcast(call):
+    if not require_lang_call(call):
         return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
+        return
+    awaiting_broadcast[str(chat_id)] = True
     bot.answer_callback_query(call.id)
-    bot.send_message(call.message.chat.id, format_subscribers(), reply_markup=admin_keyboard())
+    bot.send_message(chat_id, t(lang, "broadcast_prompt"))
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "admin_send_one")
 def cb_admin_send_one(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
         return
     bot.answer_callback_query(call.id)
     bot.send_message(
-        call.message.chat.id,
-        "👤 Кому отправить? Нажми на подписчика:",
-        reply_markup=subscribers_list_keyboard(),
+        chat_id,
+        t(lang, "choose_recipient"),
+        reply_markup=subscribers_list_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("send_to:"))
 def cb_send_to(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
         return
     target = call.data.split(":", 1)[1]
     bot.answer_callback_query(call.id)
-    awaiting_send_one[str(call.message.chat.id)] = int(target)
+    awaiting_send_one[str(chat_id)] = int(target)
     bot.send_message(
-        call.message.chat.id,
-        "✉️ Напиши текст для пользователя {} следующим сообщением.\nДля отмены — /cancel".format(target),
+        chat_id,
+        t(lang, "send_one_prompt", target=target),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "admin_multi")
 def cb_admin_multi(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
         return
     bot.answer_callback_query(call.id)
-    multi_selected[str(call.message.chat.id)] = set()
+    multi_selected[str(chat_id)] = set()
     bot.send_message(
-        call.message.chat.id,
-        "👥 Отмечай кого включить кнопками, потом жми «Отправить выбранным»:",
-        reply_markup=multi_keyboard(call.message.chat.id),
+        chat_id,
+        t(lang, "multi_choose"),
+        reply_markup=multi_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("multi_toggle:"))
 def cb_multi_toggle(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
         return
     cid = call.data.split(":", 1)[1]
-    selected = multi_selected.setdefault(str(call.message.chat.id), set())
+    selected = multi_selected.setdefault(str(chat_id), set())
     if cid in selected:
         selected.remove(cid)
     else:
         selected.add(cid)
     bot.answer_callback_query(call.id)
     bot.send_message(
-        call.message.chat.id,
-        "👥 Выбрано: {} чел. Отмечай ещё или жми отправку:".format(len(selected)),
-        reply_markup=multi_keyboard(call.message.chat.id),
+        chat_id,
+        t(lang, "multi_selected", count=len(selected)),
+        reply_markup=multi_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "multi_clear")
 def cb_multi_clear(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
         return
     bot.answer_callback_query(call.id)
-    multi_selected[str(call.message.chat.id)] = set()
+    multi_selected[str(chat_id)] = set()
     bot.send_message(
-        call.message.chat.id,
-        "👥 Выбор сброшен:",
-        reply_markup=multi_keyboard(call.message.chat.id),
+        chat_id,
+        t(lang, "multi_cleared"),
+        reply_markup=multi_keyboard(chat_id),
     )
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "multi_send")
 def cb_multi_send(call):
-    if not is_admin(call.message.chat.id):
-        bot.answer_callback_query(call.id, text="⛔ Нет доступа", show_alert=True)
+    if not require_lang_call(call):
         return
-    selected = multi_selected.get(str(call.message.chat.id), set())
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
+    if not is_admin(chat_id):
+        bot.answer_callback_query(call.id, text=t(lang, "admin_no_access"), show_alert=True)
+        return
+    selected = multi_selected.get(str(chat_id), set())
     if not selected:
-        bot.answer_callback_query(call.id, text="Никого не выбрано", show_alert=True)
+        bot.answer_callback_query(call.id, text=t(lang, "nobody_selected"), show_alert=True)
         return
     bot.answer_callback_query(call.id)
-    awaiting_send_multi[str(call.message.chat.id)] = True
+    awaiting_send_multi[str(chat_id)] = True
     bot.send_message(
-        call.message.chat.id,
-        "✉️ Напиши текст для {} выбранных следующим сообщением.\nДля отмены — /cancel".format(len(selected)),
+        chat_id,
+        t(lang, "multi_prompt", count=len(selected)),
     )
 
 
@@ -1149,18 +1548,25 @@ def cb_noop(call):
 
 @bot.callback_query_handler(func=lambda call: call.data == "back_main")
 def cb_back(call):
+    if not require_lang_call(call):
+        return
+    chat_id = call.message.chat.id
+    lang = get_lang(chat_id)
     bot.answer_callback_query(call.id)
     state = get_state()
     bot.send_message(
-        call.message.chat.id,
-        "Сейчас идёт: {}. {}".format(
-            state["mode"], minutes_to_basket_text(state)
+        chat_id,
+        t(
+            lang,
+            "now_playing",
+            mode=mode_name(state, lang),
+            to_basket=minutes_to_basket_text(state, lang),
         ),
-        reply_markup=main_keyboard(),
+        reply_markup=main_keyboard(chat_id),
     )
 
 
-# ======================= НАПОМИНАНИЯ (ВСЕМ ПОДПИСЧИКАМ) =======================
+# ======================= REMINDERS (ALL SUBSCRIBERS) =======================
 
 last_start_key = None
 last_warn_key = None
@@ -1180,46 +1586,46 @@ def _mode_start_key(state, index):
     ).isoformat()
 
 
-def _alert_mode(state, index, kind, ids_func, warn_text, start_text):
+def _alert_mode(state, index, kind, ids_func, warn_key, start_key):
     global last_start_key, last_warn_key, last_b_start_key, last_b_warn_key
     slot_sec = index * SLOT_MIN * 60
     sec_to = (slot_sec - state["pos_sec"]) % CYCLE_SEC
     in_mode = (state["slot"] == index)
-    start_key = _mode_start_key(state, index)
+    alert_key = _mode_start_key(state, index)
 
     if kind == "basket":
         warn_seen, start_seen = last_warn_key, last_start_key
     else:
         warn_seen, start_seen = last_b_warn_key, last_b_start_key
 
-    if (not in_mode) and 0 < sec_to <= 5 * 60 and warn_seen != start_key:
-        send_to_ids(ids_func(), warn_text)
+    if (not in_mode) and 0 < sec_to <= 5 * 60 and warn_seen != alert_key:
+        send_localized_to_ids(ids_func(), warn_key)
         if kind == "basket":
-            last_warn_key = start_key
+            last_warn_key = alert_key
         else:
-            last_b_warn_key = start_key
-        warn_seen = start_key
+            last_b_warn_key = alert_key
+        warn_seen = alert_key
 
     minutes_in = ((state["pos_sec"] - slot_sec) % CYCLE_SEC) // 60
-    if in_mode and minutes_in <= 2 and start_seen != start_key:
-        send_to_ids(ids_func(), start_text)
+    if in_mode and minutes_in <= 2 and start_seen != alert_key:
+        send_localized_to_ids(ids_func(), start_key)
         if kind == "basket":
-            last_start_key = start_key
+            last_start_key = alert_key
         else:
-            last_b_start_key = start_key
+            last_b_start_key = alert_key
 
 
 def notification_job():
     state = get_state()
     _alert_mode(
         state, BASKET_INDEX, "basket", get_basket_ids,
-        "⏰ Через 5 минут начнётся баскет!",
-        "🏀 Баскет начался! У тебя 30 минут",
+        "notify_warn_basket",
+        "notify_start_basket",
     )
-    # Уведомления о Вышибале отключены.
+    # Bouncer notifications are disabled.
 
 
-# ======================= ВЕБ-СЕРВЕР (ПИНГ) =======================
+# ======================= WEB SERVER (PING) =======================
 
 import http.server
 
@@ -1233,8 +1639,8 @@ def run_health_server():
                 "Now (Moscow): {}<br>Mode: {}<br>{}<br>"
                 "Subscribers: {} (enabled: {})".format(
                     state["now"].strftime("%d.%m %H:%M"),
-                    state["mode"],
-                    minutes_to_basket_text(state),
+                    mode_name(state, "en"),
+                    minutes_to_basket_text(state, "en"),
                     len(subscribers),
                     len(get_enabled_ids()),
                 )
@@ -1252,7 +1658,7 @@ def run_health_server():
     httpd.serve_forever()
 
 
-# ======================= ЗАПУСК 24/7 =======================
+# ======================= STARTUP 24/7 =======================
 
 def scheduler_loop():
     while True:
@@ -1264,9 +1670,9 @@ schedule.every(1).minutes.do(notification_job)
 
 if __name__ == "__main__":
     if not BOT_TOKEN:
-        raise SystemExit("Не задан BOT_TOKEN в переменных окружения!")
+        raise SystemExit("BOT_TOKEN environment variable is not set!")
     threading.Thread(target=run_health_server, daemon=True).start()
     threading.Thread(target=scheduler_loop, daemon=True).start()
-    print("Бот запущен. Polling 24/7... подписчиков: %d (вкл: %d)" % (
+    print("Bot started. Polling 24/7... subscribers: %d (enabled: %d)" % (
         len(subscribers), len(get_enabled_ids())))
     bot.infinity_polling(timeout=30, long_polling_timeout=30)
