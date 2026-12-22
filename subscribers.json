@@ -12,7 +12,8 @@
     "username": "klesheryy",
     "first_name": "WW",
     "bouncer": false,
-    "banned": false
+    "banned": false,
+    "lang": "ru"
   },
   "5323358333": {
     "enabled": false,
