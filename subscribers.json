@@ -49,7 +49,8 @@
     "username": "wxrblessed",
     "first_name": "𝛍𝜼𝒉𝛆𝜤𝜤𝛂_𝚫𝜇𝒓𝛂𝝇𝜺𝑳𝑳",
     "bouncer": false,
-    "banned": false
+    "banned": false,
+    "lang": "ru"
   },
   "1360603567": {
     "enabled": false,
@@ -71,6 +72,7 @@
     "bouncer": false,
     "username": "ColtPlayer",
     "first_name": "Relax and Enjoy 𝟐𝟎:𝟎𝟎",
-    "lang": "en"
+    "lang": "en",
+    "banned": false
   }
 }
